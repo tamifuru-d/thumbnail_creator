@@ -6,6 +6,8 @@ import {
   facesOf,
   isFilled,
   parseColor,
+  restoreFaces,
+  snapshotFaces,
   snapPoint,
 } from "../js/geometry.js";
 
@@ -217,6 +219,24 @@ test("facesOf fills only the loop made by the chosen edges", () => {
   assert.equal(pocket.length, 1);
   assert.ok(isFilled(pocket, 5, 0, true));
   assert.ok(!isFilled(pocket, -2, 0, true));
+});
+
+test("a snapshotted fill stays put after the source edges are cut", () => {
+  const prims = [
+    line("a", 0, 0, 100, 0),
+    line("b", 100, 0, 100, 100),
+    line("c", 100, 100, 0, 100),
+    line("d", 0, 100, 0, 0),
+    line("e", 0, 0, 100, 100),
+  ];
+  const open = analyze(prims);
+  const locked = restoreFaces(snapshotFaces(facesOf(open.edges.filter((e) => ["a", "b", "e"].includes(e.primitiveId)))));
+  const cut = analyze([...prims, line("f", 48, 0, 96, 48)]);
+  assert.equal(locked.length, 1);
+  assert.ok(isFilled(locked, 80, 12, true));
+  assert.ok(isFilled(locked, 90, 50, true));
+  assert.ok(!isFilled(locked, 20, 80, true));
+  assert.ok(cut.edges.some((e) => e.primitiveId === "f"));
 });
 
 test("edge ids stay put when a circle moves without a topology change", () => {

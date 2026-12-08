@@ -84,7 +84,7 @@ export function hitTest(view, x, y) {
   if (view.tool === "select") {
     for (const shape of shapes) {
       if (!shape.fillOn) continue;
-      if (isFilled(shape._faces || [], x, y, shape.punch !== false)) {
+      if (covers(shape, x, y)) {
         return { type: "fill", shapeId: shape.id };
       }
     }
@@ -220,14 +220,27 @@ function drawOrigin(ctx, view) {
   ctx.restore();
 }
 
+function fillGroups(shape) {
+  if (shape._paintFaces?.length) return shape._paintFaces;
+  return shape._faces?.length ? [shape._faces] : [];
+}
+
+function covers(shape, x, y) {
+  return fillGroups(shape).some((faces) => isFilled(faces, x, y, shape.punch !== false));
+}
+
 function drawFill(ctx, shape) {
-  if (!shape.fillOn || !(shape._faces || []).length) return;
+  if (!shape.fillOn) return;
   const color = cssColor(shape.fill);
   if (!color) return;
-  ctx.beginPath();
-  for (const face of shape._faces) addFace(ctx, face);
-  ctx.fillStyle = color;
-  ctx.fill(shape.punch === false ? "nonzero" : "evenodd");
+  const rule = shape.punch === false ? "nonzero" : "evenodd";
+  for (const faces of fillGroups(shape)) {
+    if (!faces.length) continue;
+    ctx.beginPath();
+    for (const face of faces) addFace(ctx, face);
+    ctx.fillStyle = color;
+    ctx.fill(rule);
+  }
 }
 
 function selectedEdgeIds(sel) {
@@ -243,7 +256,6 @@ function drawSelectionFill(ctx, view) {
   const shape = view.doc.shapes.find((s) => s.id === sel.shapeId);
   if (!shape) return;
   const chosen = new Set(ids);
-  if (Array.isArray(shape.fillEdges) && shape.fillEdges.length === ids.length && shape.fillEdges.every((id) => chosen.has(id))) return;
   const edges = (shape._edges || []).filter((e) => chosen.has(e.id) && !e.hidden);
   const faces = facesOf(edges);
   if (!faces.length) return;

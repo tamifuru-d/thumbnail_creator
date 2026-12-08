@@ -361,6 +361,45 @@ export function facesOf(edges) {
   return findFaces(edges || []);
 }
 
+export function snapshotFaces(faces) {
+  return (faces || []).map((face) => {
+    if (face.kind === "circle") {
+      return { kind: "circle", cx: face.cx, cy: face.cy, r: face.r };
+    }
+    return {
+      kind: "loop",
+      pts: (face.pts || []).map((p) => ({ x: p.x, y: p.y })),
+      parts: (face.parts || []).map((part) => {
+        const edge = part.edge;
+        if (edge.type === "segment") {
+          return { type: "segment", rev: !!part.rev, x0: edge.x0, y0: edge.y0, x1: edge.x1, y1: edge.y1 };
+        }
+        if (edge.type === "arc") {
+          return {
+            type: "arc", rev: !!part.rev,
+            cx: edge.cx, cy: edge.cy, r: edge.r, a0: edge.a0, sweep: edge.sweep,
+            x0: edge.x0, y0: edge.y0, x1: edge.x1, y1: edge.y1,
+          };
+        }
+        return null;
+      }).filter(Boolean),
+    };
+  }).filter((face) => face.kind === "circle" || face.parts.length);
+}
+
+export function restoreFaces(loops) {
+  return (loops || []).map((loop) => {
+    if (loop.kind === "circle") {
+      return { kind: "circle", cx: Number(loop.cx) || 0, cy: Number(loop.cy) || 0, r: Number(loop.r) || 0 };
+    }
+    return {
+      kind: "loop",
+      pts: (loop.pts || []).map((p) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 })),
+      parts: (loop.parts || []).map((part) => ({ rev: !!part.rev, edge: { ...part } })),
+    };
+  }).filter((face) => (face.kind === "circle" ? face.r > 0 : face.parts.length > 0 && face.pts.length >= 3));
+}
+
 function traceParts(parts) {
   const pts = [];
   const push = (x, y) => {
