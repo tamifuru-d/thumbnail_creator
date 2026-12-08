@@ -1,0 +1,9 @@
+node_modules
+.git
+.wrangler
+test
+*.md
+package.json
+package-lock.json
+wrangler.jsonc
+.gitignore
