@@ -357,6 +357,10 @@ function findFaces(edges) {
   return faces;
 }
 
+export function facesOf(edges) {
+  return findFaces(edges || []);
+}
+
 function traceParts(parts) {
   const pts = [];
   const push = (x, y) => {

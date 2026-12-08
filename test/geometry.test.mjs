@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   analyze,
   collectMagnetTargets,
+  facesOf,
   isFilled,
   parseColor,
   snapPoint,
@@ -191,6 +192,31 @@ test("magnet prefers a nearer rim over a farther center and can lock a tangent",
   });
   assert.equal(radius.kind, "tangent");
   assert.ok(Math.abs(Math.hypot(radius.x, radius.y) - 110) < 1e-6);
+});
+
+test("facesOf fills only the loop made by the chosen edges", () => {
+  const prims = [
+    line("a", 0, 0, 100, 0),
+    line("b", 100, 0, 100, 100),
+    line("c", 100, 100, 0, 100),
+    line("d", 0, 100, 0, 0),
+    line("e", 0, 0, 100, 100),
+  ];
+  const open = analyze(prims);
+  assert.equal(open.faces.length, 2);
+  const pick = (...ids) => open.edges.filter((e) => ids.includes(e.primitiveId));
+  const one = facesOf(pick("a", "b", "e"));
+  assert.equal(one.length, 1);
+  assert.ok(isFilled(one, 80, 20, true));
+  assert.ok(!isFilled(one, 20, 80, true));
+  assert.equal(facesOf(pick("a", "b")).length, 0);
+
+  const lens = analyze([circle("p", 0, 0, 10), circle("q", 10, 0, 10)]);
+  const minors = lens.edges.filter((e) => e.type === "arc" && e.sweep < Math.PI);
+  const pocket = facesOf(minors);
+  assert.equal(pocket.length, 1);
+  assert.ok(isFilled(pocket, 5, 0, true));
+  assert.ok(!isFilled(pocket, -2, 0, true));
 });
 
 test("edge ids stay put when a circle moves without a topology change", () => {

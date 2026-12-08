@@ -364,6 +364,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   padding: 4px 4px;
 }
 .edge:hover, .edge.is-hot { background: var(--accent-soft); }
+.edge.is-fill { box-shadow: inset 3px 0 0 var(--accent); }
 .edge.is-off { color: var(--faint); }
 .eye {
   width: 22px;

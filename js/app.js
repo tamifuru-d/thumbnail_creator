@@ -1,4 +1,4 @@
-import { analyze, collectMagnetTargets, parseColor, snapPoint } from "./geometry.js";
+import { analyze, collectMagnetTargets, facesOf, parseColor, snapPoint } from "./geometry.js";
 import { edgeToPath, facesToPath, hitTest, render } from "./render.js";
 
 const PRESETS = ["#1C1916", "#C4472F", "#1F4E79", "#2C6B4A", "#C48A2A", "#F4EFE4"];
@@ -48,6 +48,7 @@ function blankShape(doc, name, fill) {
     stroke: "#1C1916",
     strokeWidth: 1.75,
     hidden: [],
+    fillEdges: null,
     primitives: [],
   };
 }
@@ -98,6 +99,7 @@ function cloneDoc(doc) {
       stroke: s.stroke,
       strokeWidth: s.strokeWidth,
       hidden: [...(s.hidden || [])],
+      fillEdges: Array.isArray(s.fillEdges) ? [...s.fillEdges] : null,
       primitives: s.primitives.map((p) => ({ ...p })),
     })),
   };
@@ -111,12 +113,9 @@ function activeShape() {
   return shapeById(S.doc.activeShapeId) || S.doc.shapes[0] || null;
 }
 
-function rebuildShape(shape) {
-  const marks = shape._marks || [];
-  const wanted = new Set(shape.hidden || []);
-  const probed = analyze(shape.primitives, new Set());
-  const ids = new Set(probed.edges.map((e) => e.id));
-  const next = new Set([...wanted].filter((id) => ids.has(id)));
+function rematchIds(wanted, marks, probed) {
+  const live = new Set(probed.edges.map((e) => e.id));
+  const next = new Set([...wanted].filter((id) => live.has(id)));
   for (const mark of marks) {
     if (!wanted.has(mark.id) || next.has(mark.id)) continue;
     let best = null;
@@ -128,13 +127,30 @@ function rebuildShape(shape) {
     }
     if (best && bestD <= Math.max(8, (mark.len || 0) * 0.55)) next.add(best.id);
   }
-  shape.hidden = [...next];
-  const final = analyze(shape.primitives, next);
+  return next;
+}
+
+function edgeMark(edge) {
+  return { id: edge.id, type: edge.type, primitiveId: edge.primitiveId, mx: edge.mx, my: edge.my, len: edge.len };
+}
+
+function rebuildShape(shape) {
+  const probed = analyze(shape.primitives, new Set());
+  const hidden = rematchIds(new Set(shape.hidden || []), shape._marks || [], probed);
+  shape.hidden = [...hidden];
+  const final = analyze(shape.primitives, hidden);
   shape._edges = final.edges;
-  shape._faces = final.faces;
-  shape._marks = final.edges.filter((e) => e.hidden).map((e) => ({
-    id: e.id, type: e.type, primitiveId: e.primitiveId, mx: e.mx, my: e.my, len: e.len,
-  }));
+  shape._marks = final.edges.filter((e) => e.hidden).map(edgeMark);
+  if (Array.isArray(shape.fillEdges)) {
+    const chosen = rematchIds(new Set(shape.fillEdges), shape._fillMarks || [], probed);
+    shape.fillEdges = [...chosen];
+    shape._fillMarks = final.edges.filter((e) => chosen.has(e.id)).map(edgeMark);
+    shape._faces = facesOf(final.edges.filter((e) => chosen.has(e.id) && !e.hidden));
+  } else {
+    shape.fillEdges = null;
+    shape._fillMarks = [];
+    shape._faces = final.faces;
+  }
 }
 
 function rebuildAll() {
@@ -520,7 +536,7 @@ function onDown(e) {
   S.pointer = w;
   if (S.tool === "circle") { placeCircle(w, e.shiftKey); return; }
   if (S.tool === "line") { placeLine(w, e.shiftKey); return; }
-  if (S.tool === "edge") { toggleEdgeAt(w); return; }
+  if (S.tool === "edge") { toggleEdgeAt(w, e.shiftKey); return; }
   if (S.tool === "image") { imageDown(w, e.shiftKey); return; }
   selectDown(w, e.shiftKey);
 }
@@ -567,9 +583,68 @@ function placeLine(w, shift) {
   } else requestDraw();
 }
 
-function toggleEdgeAt(w) {
+function selectedEdgeIds(sel = S.selection) {
+  if (sel?.type === "edge") return [sel.edgeId];
+  if (sel?.type === "edges") return [...sel.ids];
+  return [];
+}
+
+function selectionOwns(shapeId) {
+  return !!S.selection && (S.selection.type === "edge" || S.selection.type === "edges") && S.selection.shapeId === shapeId;
+}
+
+function setEdgeSelection(shapeId, ids) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) {
+    S.selection = null;
+    return;
+  }
+  if (unique.length === 1) {
+    const edge = shapeById(shapeId)?._edges?.find((e) => e.id === unique[0]);
+    S.selection = { type: "edge", shapeId, edgeId: unique[0], primitiveId: edge?.primitiveId };
+    return;
+  }
+  S.selection = { type: "edges", shapeId, ids: unique };
+}
+
+function toggleEdgeSelection(hit, { replace = false } = {}) {
+  S.notice = "";
+  S.doc.activeShapeId = hit.shapeId;
+  if (replace || !selectionOwns(hit.shapeId)) {
+    setEdgeSelection(hit.shapeId, [hit.edgeId]);
+    return;
+  }
+  const ids = selectedEdgeIds();
+  setEdgeSelection(hit.shapeId, ids.includes(hit.edgeId) ? ids.filter((id) => id !== hit.edgeId) : [...ids, hit.edgeId]);
+}
+
+function applyFillSelection() {
+  const sel = S.selection;
+  if (!selectionOwns(sel?.shapeId)) return;
+  const shape = shapeById(sel.shapeId);
+  const ids = new Set(selectedEdgeIds());
+  const edges = (shape?._edges || []).filter((e) => ids.has(e.id) && !e.hidden);
+  const faces = facesOf(edges);
+  if (!faces.length) {
+    S.notice = "選んだ辺は閉じていません";
+    updateChrome();
+    return;
+  }
+  S.notice = "";
+  transact(() => {
+    shape.fillEdges = edges.map((e) => e.id);
+    shape.fillOn = true;
+  });
+}
+
+function toggleEdgeAt(w, shift) {
   const hit = hitTest(view(), w.x, w.y);
   if (!hit || hit.type !== "edge") return;
+  if (shift) {
+    toggleEdgeSelection(hit);
+    afterChange();
+    return;
+  }
   transact(() => {
     const shape = shapeById(hit.shapeId);
     const index = shape.hidden.indexOf(hit.edgeId);
@@ -581,6 +656,7 @@ function toggleEdgeAt(w) {
 }
 
 function selectDown(w, shift) {
+  S.notice = "";
   const hit = hitTest(view(), w.x, w.y);
   if (!hit) {
     S.selection = null;
@@ -594,6 +670,9 @@ function selectDown(w, shift) {
     S.selection = { type: "primitive", shapeId: hit.shapeId, primitiveId: hit.primitiveId };
     S.doc.activeShapeId = hit.shapeId;
     S.drag = { type: "handle", handle: hit.handle, shapeId: hit.shapeId, primitiveId: hit.primitiveId, start: { ...prim }, pushed: false, shift };
+  } else if (hit.type === "edge" && shift) {
+    toggleEdgeSelection(hit);
+    S.drag = null;
   } else if (hit.type === "edge" || hit.type === "fill") {
     const shape = shapeById(hit.shapeId);
     S.doc.activeShapeId = hit.shapeId;
@@ -852,6 +931,13 @@ function duplicateSelection() {
         for (const [from, to] of map) out = replaceId(out, from, to);
         return out;
       });
+      copy.fillEdges = Array.isArray(shape.fillEdges)
+        ? shape.fillEdges.map((id) => {
+          let out = id;
+          for (const [from, to] of map) out = replaceId(out, from, to);
+          return out;
+        })
+        : null;
       const index = S.doc.shapes.findIndex((s) => s.id === shape.id);
       S.doc.shapes.splice(index + 1, 0, copy);
       S.doc.activeShapeId = copy.id;
@@ -879,7 +965,11 @@ function nudge(dx, dy) {
   }
   const shape = shapeById(sel.shapeId);
   if (!shape) return;
-  const targets = sel.type === "shape" ? shape.primitives : shape.primitives.filter((p) => p.id === sel.primitiveId);
+  const edgeIds = selectedEdgeIds(sel);
+  const fromEdges = new Set((shape._edges || []).filter((e) => edgeIds.includes(e.id)).map((e) => e.primitiveId));
+  const targets = sel.type === "shape"
+    ? shape.primitives
+    : shape.primitives.filter((p) => p.id === sel.primitiveId || fromEdges.has(p.id));
   for (const p of targets) {
     if (p.type === "circle") { p.cx += dx; p.cy += dy; }
     else { p.x1 += dx; p.y1 += dy; p.x2 += dx; p.y2 += dy; }
@@ -1029,7 +1119,9 @@ function normalizeDoc(raw) {
       }
     }
     const live = new Set(shape.primitives.map((p) => p.id));
-    shape.hidden = (rawShape.hidden || []).filter((id) => typeof id === "string" && [...live].some((pid) => new RegExp(`(?<![A-Za-z0-9])${pid}(?![0-9])`).test(id))).slice(0, 500);
+    const keepEdgeId = (id) => typeof id === "string" && [...live].some((pid) => new RegExp(`(?<![A-Za-z0-9])${pid}(?![0-9])`).test(id));
+    shape.hidden = (rawShape.hidden || []).filter(keepEdgeId).slice(0, 500);
+    shape.fillEdges = Array.isArray(rawShape.fillEdges) ? rawShape.fillEdges.filter(keepEdgeId).slice(0, 500) : null;
     doc.shapes.push(shape);
   }
   if (!doc.shapes.length) doc.shapes.push(blankShape(doc, "図形 1", "#C4472F"));
@@ -1097,14 +1189,14 @@ function updateHud() {
   $("hud-target").textContent = shape ? `追加先  ${shape.name}` : "";
   const magnet = S.magnetHit?.source === "magnet" ? `吸い付き  ${S.magnetHit.label}` : "";
   const hints = {
-    select: "選択  点をドラッグで移動",
+    select: selectedEdgeIds().length > 1 ? "辺を複数選択中  Enterで内側を塗る" : "選択  Shift+クリックで辺を追加",
     circle: S.draft ? "円  半径の位置をクリック" : "円  中心をクリック",
     line: S.draft ? "線  終点をクリック" : "線  始点をクリック",
-    edge: "辺  クリックで表示と非表示",
+    edge: "辺  クリックで表示切替、Shiftで複数選択",
     image: S.doc.image ? "下絵  ドラッグで移動、角で拡大縮小" : "下絵  画像を置いてください",
     pan: "移動  ドラッグで画面をずらす",
   };
-  $("hud-hint").textContent = magnet || hints[S.tool] || "";
+  $("hud-hint").textContent = S.notice || magnet || hints[S.tool] || "";
   const p = S.pointer;
   const xy = p ? `x ${Math.round(p.x)}   y ${Math.round(p.y)}` : "";
   $("hud-meta").textContent = `${xy}    ${Math.round(S.cam.k * 100)}%`;
@@ -1226,8 +1318,10 @@ function renderInspector() {
     edges.forEach((edge, edgeIndex) => {
       const kind = edge.type === "circle" ? "全周" : edge.type === "arc" ? "弧" : "線分";
       const detail = edge.type === "circle" ? "360°" : edge.type === "arc" ? `${Math.round(edge.sweep * 180 / Math.PI)}°` : String(Math.round(edge.len));
-      const hot = S.selection?.edgeId === edge.id || S.hover?.edgeId === edge.id;
-      const row = h("div", { class: `edge${edge.hidden ? " is-off" : ""}${hot ? " is-hot" : ""}` },
+      const picked = selectionOwns(shape.id) && selectedEdgeIds().includes(edge.id);
+      const hot = picked || S.hover?.edgeId === edge.id;
+      const inFill = Array.isArray(shape.fillEdges) && shape.fillEdges.includes(edge.id);
+      const row = h("div", { class: `edge${edge.hidden ? " is-off" : ""}${hot ? " is-hot" : ""}${inFill ? " is-fill" : ""}` },
         h("button", {
           class: "eye", type: "button", text: edge.hidden ? "隠" : "表", title: edge.hidden ? "表示する" : "隠す", "aria-label": edge.hidden ? "表示する" : "隠す",
           onClick: () => transact(() => {
@@ -1239,10 +1333,10 @@ function renderInspector() {
         }),
         h("button", {
           class: "edge-label", type: "button",
-          onClick: () => {
-            S.selection = { type: "edge", shapeId: shape.id, edgeId: edge.id, primitiveId: prim.id };
-            S.doc.activeShapeId = shape.id;
+          onClick: (e) => {
+            toggleEdgeSelection({ shapeId: shape.id, edgeId: edge.id, primitiveId: prim.id }, { replace: !e.shiftKey });
             renderInspector();
+            updateChrome();
             requestDraw();
           },
           onMouseenter: () => { S.hover = { type: "edge", edgeId: edge.id }; requestDraw(); },
@@ -1289,7 +1383,19 @@ function renderInspector() {
     ),
     h("label", { class: "check" }, h("input", { type: "checkbox", checked: shape.fillOn, onChange: (e) => transact(() => { shape.fillOn = e.target.checked; }) }), "塗りを有効"),
     h("label", { class: "check" }, h("input", { type: "checkbox", checked: shape.punch !== false, onChange: (e) => transact(() => { shape.punch = e.target.checked; }) }), "中に入った閉じた線は抜く"),
-    h("p", { class: "note", text: "塗られるのは、表示している辺が閉じている範囲だけです。辺を隠すと、その辺で区切られていた範囲は塗りから外れます。" }),
+    h("p", { class: "note", text: Array.isArray(shape.fillEdges)
+      ? "塗っているのは、指定した辺が囲んでいる範囲です。その辺を隠すと、囲みが開いて塗りから外れます。"
+      : "表示中の辺が閉じている範囲を塗っています。一部だけ塗るときは、Shiftで辺を複数選んでください。" }),
+    h("div", { class: "row" },
+      h("button", {
+        class: "text-btn", type: "button", text: "選択した辺の内側を塗る",
+        disabled: !selectionOwns(shape.id) || !facesOf((shape._edges || []).filter((e) => selectedEdgeIds().includes(e.id) && !e.hidden)).length,
+        onClick: applyFillSelection,
+      }),
+      Array.isArray(shape.fillEdges)
+        ? h("button", { class: "text-btn", type: "button", text: "閉じた範囲すべてに戻す", onClick: () => transact(() => { shape.fillEdges = null; }) })
+        : null,
+    ),
     h("div", { class: "color-line" }, h("span", { text: "線" }), strokeHex, h("input", {
       class: "num", type: "number", min: "0.25", max: "24", step: "0.25", value: String(shape.strokeWidth), "aria-label": "線幅",
       onChange: (e) => transact(() => { shape.strokeWidth = clamp(Number(e.target.value) || 1.75, 0.25, 24); }),
@@ -1493,13 +1599,16 @@ function onKey(e) {
   if (e.key === "f" || e.key === "F") { fitContent(); return; }
   if (e.key === "m" || e.key === "M") { S.doc.magnet.on = !S.doc.magnet.on; updateChrome(); persistSoon(); return; }
   if (e.key === "g" || e.key === "G") { S.doc.snap = !S.doc.snap; updateChrome(); persistSoon(); return; }
-  if (e.key.toLowerCase() === "h" && S.selection?.type === "edge") {
+  if (e.key === "Enter" && selectedEdgeIds().length) { applyFillSelection(); return; }
+  if (e.key.toLowerCase() === "h" && (S.selection?.type === "edge" || S.selection?.type === "edges")) {
     const shape = shapeById(S.selection.shapeId);
     if (!shape) return;
     transact(() => {
-      const at = shape.hidden.indexOf(S.selection.edgeId);
-      if (at >= 0) shape.hidden.splice(at, 1);
-      else shape.hidden.push(S.selection.edgeId);
+      for (const id of selectedEdgeIds()) {
+        const at = shape.hidden.indexOf(id);
+        if (at >= 0) shape.hidden.splice(at, 1);
+        else shape.hidden.push(id);
+      }
     });
     return;
   }

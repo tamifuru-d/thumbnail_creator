@@ -1,4 +1,4 @@
-import { isFilled, normAng } from "./geometry.js";
+import { facesOf, isFilled, normAng } from "./geometry.js";
 
 const TAU = Math.PI * 2;
 const INK = "#1c1916";
@@ -22,6 +22,7 @@ export function render(ctx, view) {
       if (shape.visible === false) continue;
       drawFill(ctx, shape);
     }
+    if (!view.exportMode) drawSelectionFill(ctx, view);
     for (const shape of view.doc.shapes) {
       if (shape.visible === false) continue;
       drawEdges(ctx, view, shape);
@@ -229,11 +230,40 @@ function drawFill(ctx, shape) {
   ctx.fill(shape.punch === false ? "nonzero" : "evenodd");
 }
 
+function selectedEdgeIds(sel) {
+  if (sel?.type === "edge") return [sel.edgeId];
+  if (sel?.type === "edges") return sel.ids || [];
+  return [];
+}
+
+function drawSelectionFill(ctx, view) {
+  const sel = view.selection;
+  const ids = selectedEdgeIds(sel);
+  if (ids.length < 2) return;
+  const shape = view.doc.shapes.find((s) => s.id === sel.shapeId);
+  if (!shape) return;
+  const chosen = new Set(ids);
+  if (Array.isArray(shape.fillEdges) && shape.fillEdges.length === ids.length && shape.fillEdges.every((id) => chosen.has(id))) return;
+  const edges = (shape._edges || []).filter((e) => chosen.has(e.id) && !e.hidden);
+  const faces = facesOf(edges);
+  if (!faces.length) return;
+  const color = cssColor(shape.fill);
+  if (!color) return;
+  ctx.save();
+  ctx.globalAlpha = 0.4;
+  ctx.beginPath();
+  for (const face of faces) addFace(ctx, face);
+  ctx.fillStyle = color;
+  ctx.fill(shape.punch === false ? "nonzero" : "evenodd");
+  ctx.restore();
+}
+
 function drawEdges(ctx, view, shape) {
   const k = view.cam.k;
   const color = cssColor(shape.stroke) || INK;
+  const picked = new Set(view.selection?.shapeId === shape.id ? selectedEdgeIds(view.selection) : []);
   for (const edge of shape._edges || []) {
-    const selected = view.selection?.type === "edge" && view.selection.edgeId === edge.id;
+    const selected = picked.has(edge.id);
     const hovered = view.hover?.type === "edge" && view.hover.edgeId === edge.id;
     if (edge.hidden) {
       if (view.exportMode || !view.doc.showHidden) continue;
